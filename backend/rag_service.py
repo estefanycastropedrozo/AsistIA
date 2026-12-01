@@ -389,7 +389,14 @@ async def generate_rag_response(query: str, user_role: str = "estudiante") -> Di
     # 5. Inferencia con Google Gemini si está configurado
     if settings.AI_PROVIDER == "gemini" and settings.GEMINI_API_KEY:
         candidate_models = []
-        for m in [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]:
+        for m in [
+            settings.GEMINI_MODEL,
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-flash-latest"
+        ]:
             if m and m not in candidate_models:
                 candidate_models.append(m)
 
@@ -407,7 +414,7 @@ async def generate_rag_response(query: str, user_role: str = "estudiante") -> Di
             f"4. Si la pregunta no se puede responder con la información dada, indícale amablemente al estudiante que contacte a {division}."
         )
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 for model_name in candidate_models:
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={settings.GEMINI_API_KEY}"
                     res = await client.post(url, json={"contents": [{"parts": [{"text": prompt}]}]})
@@ -421,8 +428,8 @@ async def generate_rag_response(query: str, user_role: str = "estudiante") -> Di
                                 if model_name != settings.GEMINI_MODEL:
                                     settings.GEMINI_MODEL = model_name
                                 break
-                    elif res.status_code == 404:
-                        print(f"[GEMINI] Modelo {model_name} no disponible (404), probando siguiente...")
+                    elif res.status_code in (404, 429, 500, 503):
+                        print(f"[GEMINI] Modelo {model_name} no disponible ({res.status_code}), probando siguiente...")
                         continue
                     else:
                         print(f"[GEMINI] Error HTTP {res.status_code} con {model_name}: {res.text[:200]}")

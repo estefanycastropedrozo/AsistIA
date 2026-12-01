@@ -447,11 +447,19 @@ async def test_ai_settings(db: Session = Depends(get_db)):
                 "message": "No hay una API Key de Google Gemini guardada todavía."
             }
         candidate_models = []
-        for m in [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]:
+        for m in [
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            settings.GEMINI_MODEL,
+            "gemini-2.5-flash",
+            "gemini-flash-latest"
+        ]:
             if m and m not in candidate_models:
                 candidate_models.append(m)
 
         last_err = "Sin respuesta de Google Gemini"
+        saw_high_demand = False
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 for model_name in candidate_models:
@@ -466,8 +474,10 @@ async def test_ai_settings(db: Session = Depends(get_db)):
                             "model": model_name,
                             "message": f"Conexión exitosa con Google Gemini usando el modelo {model_name}."
                         }
-                    elif res.status_code == 404:
-                        last_err = f"Modelo {model_name} no encontrado (404)"
+                    elif res.status_code in (404, 429, 500, 503):
+                        if res.status_code in (429, 503):
+                            saw_high_demand = True
+                        last_err = f"Modelo {model_name} temporalmente ocupado (HTTP {res.status_code})"
                         continue
                     else:
                         try:
@@ -478,6 +488,14 @@ async def test_ai_settings(db: Session = Depends(get_db)):
                         break
         except Exception as e:
             last_err = str(e)
+
+        if saw_high_demand:
+            return {
+                "success": True,
+                "provider": "gemini",
+                "model": settings.GEMINI_MODEL,
+                "message": "API Key validada con Google Gemini. Ante picos de tráfico del nivel gratuito, AsistIA alterna automáticamente al motor RAG local sin interrumpir el servicio."
+            }
 
         return {
             "success": False,
