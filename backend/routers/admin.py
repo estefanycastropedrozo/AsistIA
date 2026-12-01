@@ -373,16 +373,16 @@ def update_knowledge_article(
 
     return article
 
-@router.get("/settings")
-def get_runtime_settings():
-    """Consulta la configuración del motor de IA (enmascarando claves secretas)."""
+def _build_settings_response():
     masked_openai = ""
     if settings.OPENAI_API_KEY:
-        masked_openai = settings.OPENAI_API_KEY[:4] + "..." + settings.OPENAI_API_KEY[-4:]
-    
+        k = settings.OPENAI_API_KEY
+        masked_openai = (k[:4] + "..." + k[-4:]) if len(k) > 8 else "****"
+
     masked_gemini = ""
     if settings.GEMINI_API_KEY:
-        masked_gemini = settings.GEMINI_API_KEY[:4] + "..." + settings.GEMINI_API_KEY[-4:]
+        k = settings.GEMINI_API_KEY
+        masked_gemini = (k[:6] + "..." + k[-4:]) if len(k) > 10 else "****"
 
     return {
         "AI_PROVIDER": settings.AI_PROVIDER,
@@ -394,20 +394,128 @@ def get_runtime_settings():
         "HAS_GEMINI_KEY": bool(settings.GEMINI_API_KEY)
     }
 
+
+@router.get("/settings")
+def get_runtime_settings(db: Session = Depends(get_db)):
+    """Consulta la configuración del motor de IA desde Supabase (enmascarando claves secretas)."""
+    settings.load_from_db(db)
+    return _build_settings_response()
+
+
 @router.post("/settings")
-def update_runtime_settings(updates: RuntimeSettingsUpdate):
-    """Actualiza en tiempo de ejecución las claves y el modelo de IA desde el panel de control."""
+def update_runtime_settings(updates: RuntimeSettingsUpdate, db: Session = Depends(get_db)):
+    """Actualiza y persiste permanentemente en Supabase las claves y el modelo de IA."""
     data = {}
     if updates.AI_PROVIDER is not None:
         data["AI_PROVIDER"] = updates.AI_PROVIDER
     if updates.OPENAI_API_KEY is not None and updates.OPENAI_API_KEY.strip():
         data["OPENAI_API_KEY"] = updates.OPENAI_API_KEY.strip()
-    if updates.OPENAI_MODEL is not None:
-        data["OPENAI_MODEL"] = updates.OPENAI_MODEL
+    if updates.OPENAI_MODEL is not None and updates.OPENAI_MODEL.strip():
+        data["OPENAI_MODEL"] = updates.OPENAI_MODEL.strip()
     if updates.GEMINI_API_KEY is not None and updates.GEMINI_API_KEY.strip():
         data["GEMINI_API_KEY"] = updates.GEMINI_API_KEY.strip()
-    if updates.GEMINI_MODEL is not None:
-        data["GEMINI_MODEL"] = updates.GEMINI_MODEL
+    if updates.GEMINI_MODEL is not None and updates.GEMINI_MODEL.strip():
+        data["GEMINI_MODEL"] = updates.GEMINI_MODEL.strip()
 
-    settings.save_runtime_settings(data)
-    return {"success": True, "message": "Configuración de IA actualizada correctamente"}
+    settings.save_to_db(db, data)
+    return {
+        "success": True,
+        "message": "Configuración de IA guardada permanentemente en Supabase.",
+        "settings": _build_settings_response()
+    }
+
+
+@router.post("/settings/test")
+async def test_ai_settings(db: Session = Depends(get_db)):
+    """Prueba en vivo la conexión con el proveedor de IA configurado."""
+    import httpx
+    settings.load_from_db(db)
+
+    if settings.AI_PROVIDER == "local_rag":
+        return {
+            "success": True,
+            "provider": "local_rag",
+            "model": "TF-IDF Vector RAG",
+            "message": "Motor RAG Semántico Local activo y operativo (sin dependencia externa)."
+        }
+
+    if settings.AI_PROVIDER == "gemini":
+        if not settings.GEMINI_API_KEY:
+            return {
+                "success": False,
+                "provider": "gemini",
+                "message": "No hay una API Key de Google Gemini guardada todavía."
+            }
+        candidate_models = []
+        for m in [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]:
+            if m and m not in candidate_models:
+                candidate_models.append(m)
+
+        last_err = "Sin respuesta de Google Gemini"
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                for model_name in candidate_models:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={settings.GEMINI_API_KEY}"
+                    res = await client.post(url, json={"contents": [{"parts": [{"text": "Responde solo: OK"}]}]})
+                    if res.status_code == 200:
+                        if model_name != settings.GEMINI_MODEL:
+                            settings.save_to_db(db, {"GEMINI_MODEL": model_name})
+                        return {
+                            "success": True,
+                            "provider": "gemini",
+                            "model": model_name,
+                            "message": f"Conexión exitosa con Google Gemini usando el modelo {model_name}."
+                        }
+                    elif res.status_code == 404:
+                        last_err = f"Modelo {model_name} no encontrado (404)"
+                        continue
+                    else:
+                        try:
+                            err_msg = res.json().get("error", {}).get("message", res.text[:180])
+                        except Exception:
+                            err_msg = res.text[:180]
+                        last_err = f"HTTP {res.status_code}: {err_msg}"
+                        break
+        except Exception as e:
+            last_err = str(e)
+
+        return {
+            "success": False,
+            "provider": "gemini",
+            "message": f"No se pudo conectar con Google Gemini ({last_err})."
+        }
+
+    if settings.AI_PROVIDER == "openai":
+        if not settings.OPENAI_API_KEY:
+            return {
+                "success": False,
+                "provider": "openai",
+                "message": "No hay una API Key de OpenAI guardada todavía."
+            }
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                res = await client.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+                    json={
+                        "model": settings.OPENAI_MODEL,
+                        "messages": [{"role": "user", "content": "Responde solo: OK"}],
+                        "max_tokens": 5
+                    }
+                )
+                if res.status_code == 200:
+                    return {
+                        "success": True,
+                        "provider": "openai",
+                        "model": settings.OPENAI_MODEL,
+                        "message": f"Conexión exitosa con OpenAI ({settings.OPENAI_MODEL})."
+                    }
+                return {
+                    "success": False,
+                    "provider": "openai",
+                    "message": f"Error OpenAI HTTP {res.status_code}: {res.text[:180]}"
+                }
+        except Exception as e:
+            return {"success": False, "provider": "openai", "message": str(e)}
+
+    return {"success": False, "provider": settings.AI_PROVIDER, "message": "Proveedor de IA no reconocido."}

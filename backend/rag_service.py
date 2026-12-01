@@ -388,30 +388,45 @@ async def generate_rag_response(query: str, user_role: str = "estudiante") -> Di
 
     # 5. Inferencia con Google Gemini si está configurado
     if settings.AI_PROVIDER == "gemini" and settings.GEMINI_API_KEY:
+        candidate_models = []
+        for m in [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]:
+            if m and m not in candidate_models:
+                candidate_models.append(m)
+
+        prompt = (
+            f"Eres AsistIA, el asistente virtual inteligente oficial de la Corporación Tecnológica Industrial Colombiana (TEINCO).\n"
+            f"El usuario es: '{user_role}'.\n"
+            f"Responde con tono institucional, profesional, empático y estructurado en Markdown.\n"
+            f"Utiliza exclusivamente la siguiente normativa institucional de TEINCO:\n\n"
+            f"{context_text}\n\n"
+            f"Pregunta del usuario: {sanitized_query}\n"
+            f"Instrucciones:\n"
+            f"1. Da una respuesta directa, clara y con pasos numerados si aplica.\n"
+            f"2. NO repitas al final la lista de correos o teléfonos, pues la interfaz gráfica ya muestra una tarjeta de contacto institucional debajo de tu mensaje.\n"
+            f"3. Si la pregunta del usuario trata sobre temas externos, videojuegos (como GTA), entretenimiento ajeno o chistes, aclara cordialmente que AsistIA asesora exclusivamente temas institucionales de TEINCO.\n"
+            f"4. Si la pregunta no se puede responder con la información dada, indícale amablemente al estudiante que contacte a {division}."
+        )
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={settings.GEMINI_API_KEY}"
-            prompt = (
-                f"Eres AsistIA, el asistente virtual inteligente oficial de la Corporación Tecnológica Industrial Colombiana (TEINCO).\n"
-                f"El usuario es: '{user_role}'.\n"
-                f"Responde con tono institucional, profesional, empático y estructurado en Markdown.\n"
-                f"Utiliza exclusivamente la siguiente normativa institucional de TEINCO:\n\n"
-                f"{context_text}\n\n"
-                f"Pregunta del usuario: {sanitized_query}\n"
-                f"Instrucciones:\n"
-                f"1. Da una respuesta directa, clara y con pasos numerados si aplica.\n"
-                f"2. NO repitas al final la lista de correos o teléfonos, pues la interfaz gráfica ya muestra una tarjeta de contacto institucional debajo de tu mensaje.\n"
-                f"3. Si la pregunta del usuario trata sobre temas externos, videojuegos (como GTA), entretenimiento ajeno o chistes, aclara cordialmente que AsistIA asesora exclusivamente temas institucionales de TEINCO.\n"
-                f"4. Si la pregunta no se puede responder con la información dada, indícale amablemente al estudiante que contacte a {division}."
-            )
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                res = await client.post(url, json={"contents": [{"parts": [{"text": prompt}]}]})
-                if res.status_code == 200:
-                    data = res.json()
-                    candidates = data.get("candidates", [])
-                    if candidates and "content" in candidates[0]:
-                        parts = candidates[0]["content"].get("parts", [])
-                        if parts:
-                            reply = parts[0].get("text", "")
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                for model_name in candidate_models:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={settings.GEMINI_API_KEY}"
+                    res = await client.post(url, json={"contents": [{"parts": [{"text": prompt}]}]})
+                    if res.status_code == 200:
+                        data = res.json()
+                        candidates = data.get("candidates", [])
+                        if candidates and "content" in candidates[0]:
+                            parts = candidates[0]["content"].get("parts", [])
+                            if parts:
+                                reply = parts[0].get("text", "")
+                                if model_name != settings.GEMINI_MODEL:
+                                    settings.GEMINI_MODEL = model_name
+                                break
+                    elif res.status_code == 404:
+                        print(f"[GEMINI] Modelo {model_name} no disponible (404), probando siguiente...")
+                        continue
+                    else:
+                        print(f"[GEMINI] Error HTTP {res.status_code} con {model_name}: {res.text[:200]}")
+                        break
         except Exception as e:
             print(f"Fallback desde Gemini: {e}")
 

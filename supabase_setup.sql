@@ -61,6 +61,12 @@ CREATE TABLE message_feedbacks (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS system_settings (
+    key VARCHAR(100) PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 1. USUARIOS ADMINISTRATIVOS
 INSERT INTO admin_users (email, full_name, password_hash, role, is_active) VALUES ('admin@teinco.edu.co', 'Rectoría y Dirección General TEINCO', 'Teinco2026*', 'SuperAdmin', TRUE);
 INSERT INTO admin_users (email, full_name, password_hash, role, is_active) VALUES ('coordinador@teinco.edu.co', 'Coordinación de Registro y Control', 'Teinco2026*', 'Operario', TRUE);

@@ -1,9 +1,10 @@
 import uuid
 import datetime
 from .database import SessionLocal, Base, engine
-from .models import KnowledgeArticle, ConversationSession, ChatMessage, MessageFeedback, AdminUser
+from .models import KnowledgeArticle, ConversationSession, ChatMessage, MessageFeedback, AdminUser, SystemSetting
 from .knowledge_base import SEED_KNOWLEDGE_ARTICLES
 from .rag_service import rag_index
+from .config import settings
 
 def seed_database():
     """Inicializa la base de datos con reglamentos de TEINCO y datos de prueba institucionales."""
@@ -184,6 +185,9 @@ def seed_database():
             db.commit()
             print("Usuarios administrativos inicializados exitosamente.")
 
+        # 4. Cargar configuración de IA persistida en Supabase/PostgreSQL
+        settings.load_from_db(db)
+        print(f"[SETTINGS] Motor de IA activo: {settings.AI_PROVIDER} (Gemini key configurada: {bool(settings.GEMINI_API_KEY)})")
 
     finally:
         db.close()

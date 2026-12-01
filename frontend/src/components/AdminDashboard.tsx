@@ -96,6 +96,11 @@ export const AdminDashboard: React.FC = () => {
   const [openaiKey, setOpenaiKey] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
+  const [isTestingAi, setIsTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const hasSyncedProviderRef = React.useRef(false);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -131,7 +136,7 @@ export const AdminDashboard: React.FC = () => {
     setAdminUser(null);
   };
 
-  const loadData = async (token?: string) => {
+  const loadData = async (token?: string, syncProvider = false) => {
     setIsRefreshing(true);
     try {
       const authHeader = (token || adminToken) ? { 'Authorization': `Bearer ${token || adminToken}` } : {};
@@ -155,7 +160,10 @@ export const AdminDashboard: React.FC = () => {
       if (results[2].ok) {
         const s = await results[2].json();
         setSettingsData(s);
-        setAiProvider(s.AI_PROVIDER || 'local_rag');
+        if (syncProvider || !hasSyncedProviderRef.current) {
+          setAiProvider(s.AI_PROVIDER || 'local_rag');
+          hasSyncedProviderRef.current = true;
+        }
       }
       if (results[3] && results[3].ok) {
         setUsersList(await results[3].json());
@@ -210,14 +218,18 @@ export const AdminDashboard: React.FC = () => {
 
   useEffect(() => {
     if (adminToken) {
-      loadData();
-      const interval = setInterval(() => loadData(), 20000);
+      loadData(undefined, true);
+      const interval = setInterval(() => loadData(undefined, false), 20000);
       return () => clearInterval(interval);
     }
   }, [adminToken]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    setIsSavingSettings(true);
+    setSaveError(null);
+    setSaveSuccess(false);
+    setAiTestResult(null);
     try {
       const res = await fetch('/api/admin/settings', {
         method: 'POST',
@@ -231,13 +243,49 @@ export const AdminDashboard: React.FC = () => {
           GEMINI_API_KEY: geminiKey
         })
       });
-      if (res.ok) {
-        setSaveSuccess(true);
-        setTimeout(() => setSaveSuccess(false), 3000);
-        loadData();
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Error guardando la configuración de IA');
+
+      if (data.settings) {
+        setSettingsData(data.settings);
+        setAiProvider(data.settings.AI_PROVIDER || aiProvider);
       }
-    } catch (err) {
+      setGeminiKey('');
+      setOpenaiKey('');
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 5000);
+      loadData(undefined, true);
+    } catch (err: any) {
       console.error(err);
+      setSaveError(err.message || 'No se pudo guardar la configuración.');
+    } finally {
+      setIsSavingSettings(false);
+    }
+  };
+
+  const handleTestAiConnection = async () => {
+    setIsTestingAi(true);
+    setAiTestResult(null);
+    try {
+      const res = await fetch('/api/admin/settings/test', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${adminToken}` }
+      });
+      const data = await res.json();
+      setAiTestResult({
+        success: Boolean(data.success),
+        message: data.message || 'Respuesta recibida.'
+      });
+      if (data.success) {
+        loadData(undefined, true);
+      }
+    } catch (err: any) {
+      setAiTestResult({
+        success: false,
+        message: err.message || 'Error de red al probar conexión con IA.'
+      });
+    } finally {
+      setIsTestingAi(false);
     }
   };
 
@@ -950,7 +998,7 @@ export const AdminDashboard: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Google ofrece acceso <strong>100% gratuito</strong> a Gemini 1.5 Flash sin pedir tarjetas de crédito. Sigue estos 3 pasos:
+              Google ofrece acceso <strong>100% gratuito</strong> a Gemini 2.5 Flash con tu cuenta personal de Gmail sin pedir tarjetas de crédito. Sigue estos 3 pasos:
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -1000,8 +1048,29 @@ export const AdminDashboard: React.FC = () => {
 
             {saveSuccess && (
               <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-semibold flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>Configuración guardada y aplicada en caliente exitosamente.</span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Configuración guardada permanentemente en Supabase y aplicada en caliente.</span>
+              </div>
+            )}
+
+            {saveError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{saveError}</span>
+              </div>
+            )}
+
+            {aiTestResult && (
+              <div className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                aiTestResult.success
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}>
+                {aiTestResult.success
+                  ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  : <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                }
+                <span>{aiTestResult.message}</span>
               </div>
             )}
 
@@ -1035,7 +1104,7 @@ export const AdminDashboard: React.FC = () => {
                       <span>Google Gemini</span>
                       <span className="text-[9px] bg-amber-100 text-amber-800 px-1 py-0.2 rounded font-black">Gratis</span>
                     </div>
-                    <p className="text-[11px] text-slate-500 mt-0.5">Gemini 1.5 Flash. Máxima fluidez natural.</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">Gemini 2.5 Flash. Máxima fluidez natural.</p>
                   </div>
 
                   <div
@@ -1053,43 +1122,89 @@ export const AdminDashboard: React.FC = () => {
               </div>
 
               {aiProvider === 'gemini' && (
-                <div className="space-y-1">
+                <div className="space-y-2">
                   <label className="block text-xs font-bold text-slate-700">Google Gemini API Key</label>
+                  {settingsData?.HAS_GEMINI_KEY && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          API Key guardada en Supabase:{' '}
+                          <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-emerald-200">
+                            {settingsData.GEMINI_API_KEY_MASKED}
+                          </code>
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                        Activa ({settingsData.GEMINI_MODEL || 'gemini-2.5-flash'})
+                      </span>
+                    </div>
+                  )}
                   <div className="relative">
                     <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                     <input
                       type="password"
                       value={geminiKey}
                       onChange={e => setGeminiKey(e.target.value)}
-                      placeholder={settingsData?.HAS_GEMINI_KEY ? `Configurada: ${settingsData.GEMINI_API_KEY_MASKED}` : 'Pega tu clave AIza...'}
+                      placeholder={settingsData?.HAS_GEMINI_KEY ? 'Ya configurada — pega aquí solo si deseas cambiarla' : 'Pega tu clave AIza...'}
                       className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:border-blue-600"
                     />
                   </div>
+                  {settingsData?.HAS_GEMINI_KEY && (
+                    <p className="text-[11px] text-slate-500">
+                      Por seguridad la clave completa se oculta al refrescar la página, pero ya permanece guardada en tu base de datos.
+                    </p>
+                  )}
                 </div>
               )}
 
               {aiProvider === 'openai' && (
-                <div className="space-y-1">
+                <div className="space-y-2">
                   <label className="block text-xs font-bold text-slate-700">OpenAI API Key</label>
+                  {settingsData?.HAS_OPENAI_KEY && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          API Key guardada en Supabase:{' '}
+                          <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-emerald-200">
+                            {settingsData.OPENAI_API_KEY_MASKED}
+                          </code>
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                        Activa
+                      </span>
+                    </div>
+                  )}
                   <div className="relative">
                     <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                     <input
                       type="password"
                       value={openaiKey}
                       onChange={e => setOpenaiKey(e.target.value)}
-                      placeholder={settingsData?.HAS_OPENAI_KEY ? `Configurada: ${settingsData.OPENAI_API_KEY_MASKED}` : 'sk-...'}
+                      placeholder={settingsData?.HAS_OPENAI_KEY ? 'Ya configurada — pega aquí solo si deseas cambiarla' : 'sk-...'}
                       className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:border-blue-600"
                     />
                   </div>
                 </div>
               )}
 
-              <div className="pt-2 flex justify-end">
+              <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleTestAiConnection}
+                  disabled={isTestingAi}
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl transition-all border border-slate-300 disabled:opacity-50"
+                >
+                  {isTestingAi ? 'Probando conexión...' : 'Probar Conexión de IA'}
+                </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl transition-all shadow-xs"
+                  disabled={isSavingSettings}
+                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl transition-all shadow-xs disabled:opacity-50"
                 >
-                  Guardar Configuración de IA
+                  {isSavingSettings ? 'Guardando...' : 'Guardar Configuración de IA'}
                 </button>
               </div>
             </form>
